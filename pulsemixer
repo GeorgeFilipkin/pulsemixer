@@ -1097,6 +1097,7 @@ class Screen():
         self.action = None
         self.server_info = None
         self.ev = threading.Event()
+        self.verbose = False
 
     def getch(self):
         # blocking getch, can be 'interrupted' by ev.set
@@ -1184,9 +1185,13 @@ class Screen():
             _, x, y, _, c = curses.getmouse()
             if c & curses.BUTTON1_CLICKED:
                 if y > 0:
-                    top, bottom = self.top_line_num, len(self.data[self.top_line_num:self.top_line_num + self.lines]) - 1
+                    top = self.top_line_num
+                    bottom = len(self.data[top:top + self.lines]) - 1
                     if y - 1 <= bottom:
-                        self.focus_line_num = max(top, min(bottom, y - 1))
+                        self.focus_line_num = y - 1
+                        bar = self.data[top + self.focus_line_num][0]
+                        if not isinstance(bar, Bar):
+                            self.scroll(self.UP)
                 else:
                     f1 = len(self.menu_titles[0]) + 1  # 1 is 'spacing' after the title
                     f2 = f1 + len(self.menu_titles[1]) + 2
@@ -1289,6 +1294,11 @@ class Screen():
                 self.change_mode(2)
             elif c == ord('?'):
                 self.helpwin_show = True
+            elif c == ord('v'):
+                self.verbose = not self.verbose
+                self.ev.set()
+            elif c == ord('s'):
+                self.shell_out()
             elif c == ord('\n'):
                 if not self.submenu_show and self.change_mode_allowed and side != Bar.NONE:
                     self.selected = self.data[focus]
@@ -1433,6 +1443,17 @@ class Screen():
                     self.scroll(self.UP)
         return target
 
+    def add_verbose_info(self, data):
+        new_data = []
+        for item in data:
+            new_data.append(item)
+            bar, bartype, _, _ = item
+            if not bar or isinstance(bar, str) or bartype != Bar.LEFT:
+                continue
+            if type(bar.pa) in (PulseSinkInfo, PulseSourceInfo, PulseCard):
+                new_data.append(("verbose", f"  ({bar.pa.name.decode()})", None, None))
+        return new_data
+
     def add_spacers(self, f):
         tmp = []
         l = len(f)
@@ -1457,6 +1478,10 @@ class Screen():
             self.data = self.build(self.modes_data[3][0], PULSE.sink_list(), [])
         elif type(self.selected[0].pa) is PulseSourceOutputInfo:
             self.data = self.build(self.modes_data[4][0], PULSE.source_list(), [])
+
+        if self.verbose:
+            self.data = self.add_verbose_info(self.data)
+
         self.server_info = PULSE.get_server_info()
         self.n_lines = len(self.data)
         if not self.n_lines:
@@ -1471,7 +1496,12 @@ class Screen():
         bottom = self.top_line_num + self.lines
         self.display_line(0, self.menu)
         for index, line in enumerate(self.data[top:bottom]):
-            bar, bartype = line[0], line[1]
+            bar, bartype, _, _ = line
+
+            if bar == "verbose":
+                self.display_line(index + 1, f"{bartype}|{curses.A_DIM}")
+                continue
+
             if not bar:
                 self.screen.addstr(index + 1, 0, '', curses.A_DIM)
                 continue
@@ -1590,6 +1620,8 @@ class Screen():
                ('H L   Shift←  Shift→',             'Change volume by 10'),
                ('1 2 3 .. 8 9 0',                   'Set volume to 10%-100%'),
                ('m',                                'Mute/Unmute'),
+               ('v',                                'Toggle verbose mode'),
+               ('s',                                'Show pactl info'),
                ('Space',                            'Lock/Unlock channels'),
                ('Enter',                            'Context menu'),
                ('{} {} {}'.format(*self.mode_keys), 'Change modes'),
@@ -1597,16 +1629,66 @@ class Screen():
                ('Mouse click',                      'Select device or mode'),
                ('Mouse wheel',                      'Volume change'),
                ('Esc q',                            'Quit'))
-        win_width, desc_maxlen = self.helpwin.getmaxyx()[1] - 4, max(len(x[1]) for x in doc)
+
+        # Calculate required window height dynamically
+        win_height = len(doc) + 2  # +2 for borders
+        win_width = 50
+        desc_maxlen = max(len(x[1]) for x in doc)
+        
+        # Resize window to fit all entries
+        try:
+            self.helpwin.resize(win_height, win_width)
+            self.helpwin.mvwin(max(0, (curses.LINES // 2) - (win_height // 2)), 
+                              max(0, (curses.COLS // 2) - (win_width // 2)))
+        except curses.error:
+            pass  # If resize fails, continue with current size
+        
         self.helpwin.erase()
         for i, s in enumerate(doc):
-            self.helpwin.addstr(i + 1, 2, s[0] + ' ' * (win_width - desc_maxlen - len(s[0])) + s[1])
+            try:
+                self.helpwin.addstr(i + 1, 2, s[0] + ' ' * (win_width - desc_maxlen - len(s[0]) - 4) + s[1])
+            except curses.error:
+                pass  # Skip lines that don't fit
         self.helpwin.border()
         self.helpwin.refresh()
 
     def run_helpwin(self):
         if self.getch() in CFG.keys.quit:
             self.helpwin_show = False
+
+    def shell_out(self):
+        focus = self.top_line_num + self.focus_line_num
+        try:
+            bar, side = self.data[focus][0], self.data[focus][1]
+        except IndexError:
+            return
+
+        if side is Bar.NONE:
+            return
+
+        pa_obj = bar.pa
+        obj_type = type(pa_obj)
+        obj_index = pa_obj.index
+
+        type_map = {
+            PulseSinkInfo: ("sinks", "Sink"),
+            PulseSourceInfo: ("sources", "Source"),
+            PulseSinkInputInfo: ("sink-inputs", "Sink Input"),
+            PulseSourceOutputInfo: ("source-outputs", "Source Output"),
+            PulseCard: ("cards", "Card"),
+        }
+
+        if obj_type not in type_map:
+            return
+
+        pactl_cmd, grep_pattern = type_map[obj_type]
+        pager = os.environ.get("PAGER", "less")
+        command = f"pactl list {pactl_cmd} | sed -n '/^{grep_pattern} #{obj_index}/,/^$/p' | {pager}"
+
+        curses.endwin()
+        os.system(command)
+        self.screen.refresh()
+        self.ev.set()
 
     def resize_submenu(self):
         key = lambda x: len(x.split('|')[0])
@@ -1705,21 +1787,23 @@ class Screen():
 
         if n == self.UP and self.focus_line_num == 0 and self.top_line_num != 0:
             self.top_line_num += self.UP
-            return
         elif n == self.DOWN and next_line_num == self.lines and (self.top_line_num + self.lines) != self.n_lines:
             self.top_line_num += self.DOWN
-            return
-
-        if n == self.UP:
-            if self.top_line_num != 0 or self.focus_line_num != 0:
+        elif n == self.UP:
+            if self.top_line_num > 0 or self.focus_line_num > 0:
                 self.focus_line_num = next_line_num
             elif cycle:
                 self.scroll_last()
-        elif n == self.DOWN and self.focus_line_num != self.lines:
-            if self.top_line_num + self.focus_line_num + 1 != self.n_lines:
+        elif n == self.DOWN:
+            if self.top_line_num + self.focus_line_num + 1 < self.n_lines:
                 self.focus_line_num = next_line_num
             elif cycle:
                 self.scroll_first()
+
+        # a 'bar' can be a 'Bar' object, 'None' or a string
+        bar = self.data[self.top_line_num + self.focus_line_num][0]
+        if not isinstance(bar, Bar):
+            self.scroll(n, cycle)
 
     def scroll_first(self):
         for _ in range(self.n_lines): self.scroll(self.UP)
