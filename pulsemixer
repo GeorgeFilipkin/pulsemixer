@@ -1088,7 +1088,7 @@ class Screen():
         self.submenu_show = False
         self.submenu = curses.newwin(curses.LINES, 0, 0, 0)
         self.helpwin_show = False
-        self.helpwin = curses.newwin(14, 50, 0, 0)
+        self.helpwin = curses.newwin(15, 50, 0, 0)
         try:
             self.helpwin.mvwin((curses.LINES // 2) - 7, (curses.COLS // 2) - 25)
         except:
@@ -1218,6 +1218,9 @@ class Screen():
         self.lines, self.cols = curses.LINES - 2, curses.COLS - 1
         self.ev.set()
 
+    def refresh(self):
+        self.__init__() # too heavy-handed?
+
     def terminate(self):
         # if ^C pressed while sleeping in reconnect wrapper.restore won't be called
         # so have to restore it manually here
@@ -1324,6 +1327,8 @@ class Screen():
                 self.cycle_mode()
             elif c in CFG.keys.prev_mode:
                 self.cycle_mode(direction=-1)
+            elif c in CFG.keys.refresh:
+                self.refresh()
             elif c in CFG.keys.quit:
                 if not self.change_mode_allowed:
                     self.submenu_show = False
@@ -1596,6 +1601,7 @@ class Screen():
                ('Tab   Shift Tab',                  'Next/Previous mode'),
                ('Mouse click',                      'Select device or mode'),
                ('Mouse wheel',                      'Volume change'),
+               ('CTRL-L',                           'Refresh screen'),
                ('Esc q',                            'Quit'))
         win_width, desc_maxlen = self.helpwin.getmaxyx()[1] - 4, max(len(x[1]) for x in doc)
         self.helpwin.erase()
@@ -1754,6 +1760,7 @@ class Config():
             prev_mode   = [curses.KEY_BTAB]
             mute        = [ord('m')]
             lock        = [ord(' ')]
+            refresh     = [ord('l') - 96] # CTRL-L
             quit        = [ord('q'), self._more_keys['KEY_ESC']]
 
         class UI:
@@ -1818,6 +1825,7 @@ class Config():
         ; prev-mode = KEY_BTAB
         ; mute      = m
         ; lock      = ' '  ; 'space', quotes are stripped
+        ; refresh   = C-L
         ; quit      = q, KEY_ESC
 
         [ui]
