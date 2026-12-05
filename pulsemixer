@@ -959,7 +959,7 @@ class Bar():
         self.owned = owned
         self.stream_index = stream_index
         self.volume = pa.volume.values
-        if hasattr(pa, 'media_name'):
+        if getattr(pa, 'media_name', None) is not None:
             media_fullname = pa.media_name.decode().replace('\n', ' ')
             media_name = ': {}'.format(media_fullname.replace('|', ' '))
             if media_fullname != self.fullname and media_name != self.media_name:
